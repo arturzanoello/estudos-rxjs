@@ -1,5 +1,6 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { Injectable } from '@angular/core';
-import { concatMap, delay, map, Observable, of, throwError } from 'rxjs';
+import { catchError, concatMap, delay, map, Observable, of, throwError } from 'rxjs';
 
 export interface IFuncionario {
   id: number;
@@ -18,66 +19,66 @@ export interface IPagamentoResponse {
 })
 export class PagamentosApi {
   getFuncionarios(): Observable<IFuncionario[]> {
+    // Número entre 1000ms e 5000ms
     const tempoAleatorio = Math.floor(Math.random() * 4000) + 1000;
 
-    console.log('tempo Aleatório: ', tempoAleatorio);
+    console.log('getFuncionarios(): ', tempoAleatorio);
 
-    if (tempoAleatorio > 4000) {
-      return of([
+    if (true) {
+      return of<Partial<IFuncionario>[]>([
         { id: 0, nome: 'Ana Clara' },
         { id: 1, nome: 'Luiz Carlos' },
         { id: 2, nome: 'Rodrigo Silva' },
         { id: 3, nome: 'Ricardo Alves' },
       ]).pipe(
-        delay(tempoAleatorio),
-        map((funcionarios) => {
+        delay(0),
+        map((funcionarios: any) => {
           return funcionarios.map(
-            (funcionario) =>
-              ({
-                ...funcionario,
-                selecionado: true,
-                status: 'pendente',
-              }) as IFuncionario,
+            (funcionario: any) =>
+              ({ ...funcionario, selecionado: true, status: 'pendente' }) as IFuncionario,
           );
+          return throwError(() => 'Ocorreu um erro ao carregar a lista de funcionários.');
         }),
-      );
-    } else {
-      return of(true).pipe(
-        delay(2000),
-        concatMap(() => throwError(() => 'Ocorreu um erro sistêmico.')),
       );
     }
   }
 
-  pagarFuncionario(funcionario: IFuncionario): Observable<IPagamentoResponse> {
-    const tempoAleatorio = Math.floor(Math.random() * 4000) + 1000;
-
+  pagarFuncionario(funcionario: IFuncionario) {
     const responseSucesso: IPagamentoResponse = {
-      mensagem: 'Funcionário pago com sucesso!',
+      mensagem: '✅ Funcionário pago com sucesso!',
       funcionario: {
         id: funcionario.id,
         nome: funcionario.nome,
       },
     };
 
-    const responseErro = {};
+    const simulacaoErroHttp = new HttpErrorResponse({
+      error: {
+        mensagem: 'Conta bloqueada.',
+        codigoInterno: 'ERR_FUNC_400',
+      },
+      status: 400,
+      statusText: 'Bad Request',
+      url: 'https://api.suaempresa.com.br/v1/funcionarios/pagamento',
+    });
 
     return of(responseSucesso).pipe(
-      delay(tempoAleatorio),
-      map((pagamentoResponse) => {
-        const { id, nome } = pagamentoResponse.funcionario;
-
-        if (id === 2) {
-          throw {
-            mensagem: `Erro ao processar pagamento de ${nome}`,
-            funcionario: {
-              id,
-              nome,
-            },
-          };
+      delay(2000),
+      map((response) => {
+        if (response.funcionario.id === 2) {
+          throw simulacaoErroHttp;
         }
 
-        return responseSucesso;
+        return response;
+      }),
+      catchError((erro: HttpErrorResponse) => {
+        return throwError(() => {
+          const pagamentoResponseErro: IPagamentoResponse = {
+            mensagem: erro.status === 400 ? erro.error.mensagem : 'Ocorreu um erro inesperado.',
+            funcionario,
+          };
+          return pagamentoResponseErro;
+        });
       }),
     );
   }

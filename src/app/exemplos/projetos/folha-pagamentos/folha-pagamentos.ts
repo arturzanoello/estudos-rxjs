@@ -1,6 +1,24 @@
-import { Component, computed, inject, signal } from '@angular/core';
-import { IFuncionario, PagamentosApi } from './pagamentos-api';
+import { Component, computed, inject, linkedSignal, signal } from '@angular/core';
+import { IFuncionario, IPagamentoResponse, PagamentosApi } from './pagamentos-api';
 import { rxResource } from '@angular/core/rxjs-interop';
+import {
+  catchError,
+  concatMap,
+  delay,
+  EMPTY,
+  finalize,
+  from,
+  mergeMap,
+  of,
+  retry,
+  tap,
+  timer,
+} from 'rxjs';
+
+export interface IMensagemConsole {
+  msg: string;
+  tipo: 'sucesso' | 'alerta' | 'erro';
+}
 
 @Component({
   selector: 'app-folha-pagamentos',
@@ -11,16 +29,16 @@ import { rxResource } from '@angular/core/rxjs-interop';
 export class FolhaPagamentos {
   private readonly _pagamentosApi = inject(PagamentosApi);
 
-  consoleLogs = signal<string[]>(['Sistema pronto para iniciar.']);
+  consoleLogs = signal<IMensagemConsole[]>([
+    { msg: 'Sistema pronto para iniciar', tipo: 'sucesso' },
+  ]);
   processando = signal(false);
 
   funcionariosResource = rxResource({
     stream: () => this._pagamentosApi.getFuncionarios(),
   });
 
-  funcionarios = computed(() => {
-    console.log('Funcionários Resource: ', this.funcionariosResource.hasValue());
-
+  funcionarios = linkedSignal(() => {
     if (this.funcionariosResource.hasValue()) {
       return this.funcionariosResource.value();
     }
@@ -28,25 +46,117 @@ export class FolhaPagamentos {
     return [];
   });
 
+  funcionariosMensagemErro = computed(() => {
+    const ERRO_FUNCIONARIOS = this.funcionariosResource.error();
+
+    if (ERRO_FUNCIONARIOS && ERRO_FUNCIONARIOS.cause) {
+      return ERRO_FUNCIONARIOS.cause;
+    }
+
+    return 'Ocorreu um erro inesperado.';
+  });
+
   funcionariosSelecionados = computed(() => {
-    if (this.funcionariosResource.hasValue()) {
-      return this.funcionariosResource.value().filter((funcionario) => funcionario.selecionado);
+    if (this.funcionarios().length > 0) {
+      return this.funcionarios().filter((funcionario) => funcionario.selecionado);
     }
 
     return [];
   });
 
-  toggleSelecao(id: number) {}
+  toggleSelecao(funcionarioId: number) {
+    this.funcionarios.update((funcionarios) => {
+      return funcionarios.map((f) => {
+        if (f.id === funcionarioId) {
+          return { ...f, selecionado: !f.selecionado };
+        }
 
-  iniciarPagamentos() {}
+        return f;
+      });
+    });
+  }
+
+  iniciarPagamentos() {
+    this.consoleLogs.set([{ msg: 'Iniciando comunicação com o banco...', tipo: 'alerta' }]);
+    this.resetarStatus();
+    this.processando.set(true);
+
+    const LISTA_SELECIONADOS_VAZIA = this.funcionariosSelecionados().length === 0;
+
+    if (LISTA_SELECIONADOS_VAZIA) {
+      this.addLog({ msg: '⚠️ AVISO: Nenhum funcionário selecionado no lote.', tipo: 'alerta' });
+      this.processando.set(false);
+      return;
+    }
+
+    from(this.funcionariosSelecionados())
+      .pipe(
+        mergeMap((f) => {
+          this.atualizarStatus(f.id, 'processando');
+          this.addLog({ msg: `Processando pagamento de: ${f.nome}...`, tipo: 'sucesso' });
+
+          return this._pagamentosApi.pagarFuncionario(f).pipe(
+            retry({
+              count: 2,
+              delay: (erro, numeroDaTentativa) => {
+                this.addLog({
+                  msg: `⚠️ Falha na tentativa ${numeroDaTentativa}. Retentando pagamento de: ${f.nome}...`,
+                  tipo: 'alerta',
+                });
+
+                return timer(1000);
+              },
+            }),
+            tap(() => {
+              this.atualizarStatus(f.id, 'pago');
+              this.addLog({ msg: `✅ Pagamento confirmado: ${f.nome}`, tipo: 'sucesso' });
+            }),
+            catchError((erro: IPagamentoResponse) => {
+              this.atualizarStatus(f.id, 'erro');
+              this.addLog({
+                msg: `❌ Erro no banco para ${f.nome}: ${erro.mensagem}`,
+                tipo: 'erro',
+              });
+
+              return EMPTY;
+            }),
+          );
+        }),
+        finalize(() => {
+          this.addLog({ msg: '🏁 Processamento de pagamentos encerrado.', tipo: 'sucesso' });
+          this.processando.set(false);
+        }),
+      )
+      .subscribe();
+  }
 
   recarregarFuncionarios() {
     this.funcionariosResource.reload();
   }
 
-  private atualizarStatus(id: number, novoStatus: IFuncionario['status']) {}
+  private atualizarStatus(id: number, novoStatus: IFuncionario['status']) {
+    this.funcionarios.update((funcionarios) => {
+      return funcionarios.map((f) => {
+        if (f.id === id) {
+          return { ...f, status: novoStatus };
+        }
 
-  private addLog(msg: string) {}
+        return f;
+      });
+    });
+  }
 
-  private resetarStatus() {}
+  private addLog(mensagem: IMensagemConsole) {
+    this.consoleLogs.update((logs) => {
+      return [...logs, mensagem];
+    });
+  }
+
+  private resetarStatus() {
+    this.funcionarios.update((funcionarios) => {
+      return funcionarios.map((f) => {
+        return { ...f, status: 'pendente' };
+      });
+    });
+  }
 }
